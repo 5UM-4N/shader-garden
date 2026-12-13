@@ -1,0 +1,10 @@
+{
+  "name": "shader-garden",
+  "version": "0.1.0",
+  "description": "Zero-dependency interactive generative art & physics gallery (HTML5 Canvas 2D / WebGPU).",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/verify_gallery.mjs"
+  },
+  "license": "MIT"
+}

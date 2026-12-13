@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bioluminescent LED Rose — shader-garden</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #030408; overflow: hidden; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    #bloomCanvas { mix-blend-mode: screen; pointer-events: none; }
+    #glassCanvas { pointer-events: auto; cursor: crosshair; }
+  </style>
+</head>
+<body>
+  <canvas id="sceneCanvas"></canvas>
+  <canvas id="bloomCanvas"></canvas>
+  <canvas id="glassCanvas"></canvas>
+
+  <script type="module">
+    import { createHud } from "../lib/hud.js";
+
+    const sceneCanvas = document.getElementById("sceneCanvas");
+    const bloomCanvas = document.getElementById("bloomCanvas");
+    const glassCanvas = document.getElementById("glassCanvas");
+    const sctx = sceneCanvas.getContext("2d");
+    const bctx = bloomCanvas.getContext("2d");
+    const gctx = glassCanvas.getContext("2d");
+
+    const PALETTES = [
+      { name: "Crimson Velvet", inner: [255, 55, 95], outer: [185, 18, 68], stem: [55, 185, 115] },
+      { name: "Cyber Cyan", inner: [56, 230, 255], outer: [99, 102, 241], stem: [45, 212, 191] },
+      { name: "Solar Amber", inner: [255, 200, 75], outer: [234, 88, 12], stem: [132, 204, 22] },
+      { name: "Moonlight Lilac", inner: [232, 160, 255], outer: [124, 58, 237], stem: [52, 211, 153] },
+    ];
+
+    let paused = false;
+    let seedOffset = 0;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const hud = createHud({
+      title: "Bioluminescent LED Rose",
+      subtitle: "Wipe glass with pointer · Click to spawn raindrop",
+      canvas: () => {
+        const out = document.createElement("canvas");
+        out.width = sceneCanvas.width;
+        out.height = sceneCanvas.height;
+        const octx = out.getContext("2d");
+        octx.drawImage(sceneCanvas, 0, 0);
+        octx.globalCompositeOperation = "screen";
+        octx.drawImage(bloomCanvas, 0, 0, out.width, out.height);
+        octx.globalCompositeOperation = "source-over";
+        octx.drawImage(glassCanvas, 0, 0);
+        return out;
+      },
+      palettes: PALETTES,
+      controls: [
+        { key: "bloom", label: "Bloom Glow", min: 0, max: 1.5, step: 0.05, value: 0.85 },
+        { key: "openness", label: "Petal Openness", min: 0.2, max: 1.3, step: 0.05, value: 0.95 },
+        { key: "density", label: "LED Density", min: 0.35, max: 1.0, step: 0.05, value: 0.85 },
+        { key: "wind", label: "Wind & Rain", min: 0, max: 1.5, step: 0.05, value: 0.65 },
+      ],
+      onTogglePause: () => {
+        paused = !paused;
+        return paused;
+      },
+      onReseed: () => {
+        seedOffset += 13.37;
+        initDroplets();
+      },
+    });
+
+    let W = 0, H = 0, DPR = 1;
+    function resize() {
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth;
+      H = window.innerHeight;
+      sceneCanvas.width = Math.floor(W * DPR);
+      sceneCanvas.height = Math.floor(H * DPR);
+      glassCanvas.width = sceneCanvas.width;
+      glassCanvas.height = sceneCanvas.height;
+      bloomCanvas.width = Math.max(1, Math.floor((W * DPR) * 0.5));
+      bloomCanvas.height = Math.max(1, Math.floor((H * DPR) * 0.5));
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    // Build radial sprite cache
+    function makeSprite(r, g, b) {
+      const c = document.createElement("canvas");
+      c.width = 32;
+      c.height = 32;
+      const ctx = c.getContext("2d");
+      const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+      grad.addColorStop(0, `rgba(255,255,255,1)`);
+      grad.addColorStop(0.25, `rgba(${r},${g},${b},0.92)`);
+      grad.addColorStop(0.65, `rgba(${r},${g},${b},0.28)`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 32, 32);
+      return c;
+    }
+
+    let spriteCache = PALETTES.map((p) => ({
+      inner: makeSprite(...p.inner),
+      outer: makeSprite(...p.outer),
+      stem: makeSprite(...p.stem),
+    }));
+
+    // Parametric 3D rose + stem vertices
+    const rosePoints = [];
+    const N_THETA = 150;
+    const N_R = 46;
+    for (let i = 0; i < N_R; i++) {
+      const rNorm = i / (N_R - 1);
+      for (let j = 0; j < N_THETA; j++) {
+        const theta = (j / N_THETA) * Math.PI * 22;
+        const phi = (Math.PI / 2) * Math.exp(-theta / (8 * Math.PI));
+        const x0 = 1 - 0.5 * Math.pow((5 / 4) * Math.pow(1 - ((3.6 * theta) % (2 * Math.PI)) / Math.PI, 2) - 0.25, 2);
+        const u = 1 - Math.pow(1 - rNorm, 1.4);
+        const y0 = 1.95 * Math.pow(u, 2) * Math.pow(1.276 * u - 1, 2) * Math.sin(phi);
+        const r = x0 * (u * Math.sin(phi) + y0 * Math.cos(phi));
+        const x = r * Math.sin(theta);
+        const z = r * Math.cos(theta);
+        const y = x0 * (u * Math.cos(phi) - y0 * Math.sin(phi)) - 0.45;
+        const hash = Math.abs(Math.sin(i * 12.9898 + j * 78.233)) % 1;
+        rosePoints.push({ x, y, z, rNorm, hash, kind: rNorm < 0.45 ? "inner" : "outer" });
+      }
+    }
+
+    // Stem + leaves
+    for (let k = 0; k < 420; k++) {
+      const t = k / 419;
+      const sx = Math.sin(t * Math.PI * 0.9) * 0.14;
+      const sy = -0.55 - t * 1.65;
+      const sz = Math.cos(t * 2.1) * 0.06;
+      const ang = (k * 2.399) % (Math.PI * 2);
+      rosePoints.push({
+        x: sx + Math.cos(ang) * 0.045,
+        y: sy,
+        z: sz + Math.sin(ang) * 0.045,
+        rNorm: t,
+        hash: (k * 0.618) % 1,
+        kind: "stem",
+      });
+    }
+    // Two procedural leaves
+    for (const side of [-1, 1]) {
+      const baseY = side === -1 ? -1.15 : -1.45;
+      for (let u = 0; u < 14; u++) {
+        for (let v = 0; v < 18; v++) {
+          const fu = u / 13;
+          const fv = (v / 17) * 2 - 1;
+          const width = Math.sin(fu * Math.PI) * 0.28;
+          const lx = side * (0.08 + fu * 0.72);
+          const ly = baseY - fu * 0.22 + Math.abs(fv) * 0.05;
+          const lz = fv * width;
+          rosePoints.push({ x: lx, y: ly, z: lz, rNorm: fu, hash: ((u + v) * 0.37) % 1, kind: "stem" });
+        }
+      }
+    }
+
+    // Rain droplets on glass layer
+    const droplets = [];
+    function initDroplets() {
+      droplets.length = 0;
+      for (let i = 0; i < 42; i++) {
+        droplets.push({
+          x: Math.random() * W,
+          y: Math.random() * H,
+          rx: 5 + Math.random() * 11,
+          ry: 7 + Math.random() * 15,
+          vy: 14 + Math.random() * 32,
+          alpha: 0.75 + Math.random() * 0.25,
+        });
+      }
+    }
+    initDroplets();
+
+    let pointer = { x: -999, y: -999, down: false };
+    glassCanvas.addEventListener("pointermove", (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      // Wipe droplets near pointer
+      for (const d of droplets) {
+        if (Math.hypot(d.x - pointer.x, d.y - pointer.y) < 42) {
+          d.alpha = Math.max(0.05, d.alpha - 0.18);
+        }
+      }
+    });
+    glassCanvas.addEventListener("click", (e) => {
+      droplets.push({
+        x: e.clientX,
+        y: e.clientY,
+        rx: 10 + Math.random() * 10,
+        ry: 13 + Math.random() * 13,
+        vy: 18 + Math.random() * 25,
+        alpha: 1,
+      });
+      if (droplets.length > 90) droplets.shift();
+    });
+
+    let time = 0;
+    let lastT = performance.now();
+    const projected = new Array(rosePoints.length);
+
+    function frame(now) {
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+      if (!paused && !reducedMotion) {
+        time += dt;
+      }
+
+      const pal = spriteCache[hud.state.palette] || spriteCache[0];
+      const { bloom, openness, density, wind } = hud.state;
+
+      sctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      sctx.fillStyle = "#030408";
+      sctx.fillRect(0, 0, W, H);
+
+      const yaw = time * 0.26 + seedOffset;
+      const pitch = 0.28 + Math.sin(time * 0.35) * 0.07;
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const scale = Math.min(W, H) * 0.36;
+      const sway = Math.sin(time * 1.4) * 0.06 * wind;
+
+      let count = 0;
+      for (let i = 0; i < rosePoints.length; i++) {
+        const pt = rosePoints[i];
+        if (pt.hash > density) continue;
+
+        const openScale = pt.kind === "stem" ? 1 : 0.65 + openness * 0.42;
+        const px0 = pt.x * openScale + sway * (pt.y + 1.5);
+        const py0 = pt.y;
+        const pz0 = pt.z * openScale;
+
+        // Rotate Y then X
+        const x1 = px0 * cy - pz0 * sy;
+        const z1 = px0 * sy + pz0 * cy;
+        const y2 = py0 * cp - z1 * sp;
+        const z2 = py0 * sp + z1 * cp;
+
+        const camDist = 3.6;
+        const depth = camDist - z2;
+        if (depth <= 0.3) continue;
+        const persp = scale / depth;
+
+        projected[count++] = {
+          sx: W * 0.5 + x1 * persp,
+          sy: H * 0.45 - y2 * persp,
+          z: depth,
+          size: (pt.kind === "stem" ? 7 : 9) * (3.2 / depth),
+          sprite: pal[pt.kind],
+          twinkle: 0.65 + 0.35 * Math.sin(time * 3.1 + pt.hash * 25),
+        };
+      }
+
+      // Depth sort back-to-front
+      const active = projected.slice(0, count).sort((a, b) => b.z - a.z);
+      sctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < active.length; i++) {
+        const p = active[i];
+        sctx.globalAlpha = p.twinkle * 0.85;
+        sctx.drawImage(p.sprite, p.sx - p.size * 0.5, p.sy - p.size * 0.5, p.size, p.size);
+      }
+      sctx.globalCompositeOperation = "source-over";
+      sctx.globalAlpha = 1;
+
+      // Half-res bloom pass
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, bloomCanvas.width, bloomCanvas.height);
+      if (bloom > 0.02) {
+        bctx.filter = `blur(${Math.round(12 + bloom * 8)}px)`;
+        bctx.globalAlpha = Math.min(1, bloom);
+        bctx.drawImage(sceneCanvas, 0, 0, bloomCanvas.width, bloomCanvas.height);
+        bctx.filter = "none";
+        bctx.globalAlpha = 1;
+      }
+
+      // Glass + refractive droplets layer
+      gctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      gctx.clearRect(0, 0, W, H);
+      for (const d of droplets) {
+        if (!paused && !reducedMotion) {
+          d.y += d.vy * dt * (0.25 + wind * 0.9);
+          d.x += Math.sin(time + d.y * 0.02) * 8 * dt * wind;
+          d.alpha = Math.min(1, d.alpha + dt * 0.08);
+          if (d.y - d.ry > H) {
+            d.y = -d.ry;
+            d.x = Math.random() * W;
+            d.alpha = 0.85;
+          }
+        }
+        gctx.save();
+        gctx.globalAlpha = d.alpha;
+        gctx.beginPath();
+        gctx.ellipse(d.x, d.y, d.rx, d.ry, 0, 0, Math.PI * 2);
+        gctx.clip();
+        // Sample scene canvas with slight zoom & offset for lens effect
+        gctx.drawImage(
+          sceneCanvas,
+          (d.x - d.rx * 1.4) * DPR,
+          (d.y - d.ry * 1.4) * DPR,
+          d.rx * 2.8 * DPR,
+          d.ry * 2.8 * DPR,
+          d.x - d.rx,
+          d.y - d.ry,
+          d.rx * 2,
+          d.ry * 2
+        );
+        gctx.strokeStyle = "rgba(255,255,255,0.28)";
+        gctx.lineWidth = 1;
+        gctx.stroke();
+        gctx.restore();
+      }
+
+      hud.tickFps(`${count} LEDs`);
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

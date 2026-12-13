@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strange Attractor Ink &amp; Light — shader-garden</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #04060c; overflow: hidden; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    #bloomCanvas { mix-blend-mode: screen; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="sceneCanvas"></canvas>
+  <canvas id="bloomCanvas"></canvas>
+
+  <script type="module">
+    import { createHud } from "../lib/hud.js";
+
+    const sceneCanvas = document.getElementById("sceneCanvas");
+    const bloomCanvas = document.getElementById("bloomCanvas");
+    const ctx = sceneCanvas.getContext("2d");
+    const bctx = bloomCanvas.getContext("2d");
+
+    const PALETTES = [
+      { name: "Lorenz Cyan-Rose", h0: 192, hSpan: 150 },
+      { name: "Thomas Emerald", h0: 145, hSpan: 95 },
+      { name: "Halvorsen Amber", h0: 28, hSpan: 75 },
+      { name: "Ultraviolet", h0: 258, hSpan: 110 },
+    ];
+
+    let paused = false;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let particles = [];
+    function initParticles(count = 1600) {
+      particles = [];
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: (Math.random() - 0.5) * 2.5 + 0.1,
+          y: (Math.random() - 0.5) * 2.5,
+          z: 18 + (Math.random() - 0.5) * 4,
+          px: null,
+          py: null,
+          life: Math.random(),
+        });
+      }
+    }
+
+    const hud = createHud({
+      title: "Strange Attractor Ink & Light",
+      subtitle: "Drag to orbit 3D camera · R to reseed",
+      canvas: () => {
+        const out = document.createElement("canvas");
+        out.width = sceneCanvas.width;
+        out.height = sceneCanvas.height;
+        const octx = out.getContext("2d");
+        octx.drawImage(sceneCanvas, 0, 0);
+        octx.globalCompositeOperation = "screen";
+        octx.drawImage(bloomCanvas, 0, 0, out.width, out.height);
+        return out;
+      },
+      palettes: PALETTES,
+      controls: [
+        { key: "system", label: "System (0=Lor,1=Thom,2=Halv)", min: 0, max: 2, step: 1, value: 0 },
+        { key: "bloom", label: "Bloom Glow", min: 0, max: 1.4, step: 0.05, value: 0.75 },
+        { key: "speed", label: "Integration Speed", min: 0.2, max: 2.0, step: 0.05, value: 1.0 },
+        { key: "density", label: "Trail Fade", min: 0.02, max: 0.22, step: 0.01, value: 0.07 },
+      ],
+      onTogglePause: () => {
+        paused = !paused;
+        return paused;
+      },
+      onReseed: () => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = "#04060c";
+        ctx.fillRect(0, 0, sceneCanvas.width, sceneCanvas.height);
+        initParticles();
+      },
+    });
+
+    let W = 0, H = 0, DPR = 1;
+    function resize() {
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth;
+      H = window.innerHeight;
+      sceneCanvas.width = Math.floor(W * DPR);
+      sceneCanvas.height = Math.floor(H * DPR);
+      bloomCanvas.width = Math.max(1, Math.floor(sceneCanvas.width * 0.5));
+      bloomCanvas.height = Math.max(1, Math.floor(sceneCanvas.height * 0.5));
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.fillStyle = "#04060c";
+      ctx.fillRect(0, 0, W, H);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+    initParticles();
+
+    let yaw = 0.4, pitch = 0.25, dragging = false, lastX = 0, lastY = 0;
+    sceneCanvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => (dragging = false));
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      yaw += (e.clientX - lastX) * 0.006;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.clientY - lastY) * 0.006));
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+
+    function stepODE(p, sys, dt) {
+      if (sys === 0) {
+        // Lorenz
+        const dx = 10 * (p.y - p.x);
+        const dy = p.x * (28 - p.z) - p.y;
+        const dz = p.x * p.y - (8 / 3) * p.z;
+        p.x += dx * dt;
+        p.y += dy * dt;
+        p.z += dz * dt;
+        return Math.hypot(dx, dy, dz);
+      }
+      if (sys === 1) {
+        // Thomas
+        const b = 0.19;
+        const dx = Math.sin(p.y) - b * p.x;
+        const dy = Math.sin(p.z) - b * p.y;
+        const dz = Math.sin(p.x) - b * p.z;
+        p.x += dx * dt * 6;
+        p.y += dy * dt * 6;
+        p.z += dz * dt * 6;
+        return Math.hypot(dx, dy, dz) * 18;
+      }
+      // Halvorsen
+      const a = 1.4;
+      const dx = -a * p.x - 4 * p.y - 4 * p.z - p.y * p.y;
+      const dy = -a * p.y - 4 * p.z - 4 * p.x - p.z * p.z;
+      const dz = -a * p.z - 4 * p.x - 4 * p.y - p.x * p.x;
+      p.x += dx * dt * 0.35;
+      p.y += dy * dt * 0.35;
+      p.z += dz * dt * 0.35;
+      return Math.hypot(dx, dy, dz);
+    }
+
+    let lastT = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.03, (now - lastT) / 1000);
+      lastT = now;
+
+      const { system, bloom, speed, density } = hud.state;
+      const pal = PALETTES[hud.state.palette] || PALETTES[0];
+
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.fillStyle = `rgba(4, 6, 12, ${density})`;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!paused && !reducedMotion && !dragging) {
+        yaw += dt * 0.14;
+      }
+
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const sysScale = system === 1 ? 65 : system === 2 ? 22 : 12.5;
+      const zCenter = system === 0 ? 25 : 0;
+      const scale = (Math.min(W, H) / 720) * sysScale;
+
+      ctx.lineWidth = 1.15;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        let vel = 0;
+        if (!paused && !reducedMotion) {
+          vel = stepODE(p, system, dt * 0.55 * speed);
+          if (!Number.isFinite(p.x) || Math.abs(p.x) > 80) {
+            p.x = (Math.random() - 0.5) * 2;
+            p.y = (Math.random() - 0.5) * 2;
+            p.z = system === 0 ? 18 : 0.2;
+            p.px = null;
+            continue;
+          }
+        }
+        const x1 = p.x * cy - p.y * sy;
+        const y1 = p.x * sy + p.y * cy;
+        const z0 = p.z - zCenter;
+        const y2 = z0 * cp - y1 * sp;
+        const sx = W * 0.5 + x1 * scale;
+        const syScreen = H * 0.52 - y2 * scale;
+
+        if (p.px !== null) {
+          const hue = (pal.h0 + Math.min(1, vel / 85) * pal.hSpan) % 360;
+          ctx.strokeStyle = `hsla(${hue}, 92%, 62%, 0.72)`;
+          ctx.beginPath();
+          ctx.moveTo(p.px, p.py);
+          ctx.lineTo(sx, syScreen);
+          ctx.stroke();
+        }
+        p.px = sx;
+        p.py = syScreen;
+      }
+
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, bloomCanvas.width, bloomCanvas.height);
+      if (bloom > 0.02) {
+        bctx.filter = `blur(${Math.round(10 + bloom * 8)}px)`;
+        bctx.globalAlpha = Math.min(1, bloom);
+        bctx.drawImage(sceneCanvas, 0, 0, bloomCanvas.width, bloomCanvas.height);
+        bctx.filter = "none";
+        bctx.globalAlpha = 1;
+      }
+
+      hud.tickFps(`${particles.length} pts`);
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

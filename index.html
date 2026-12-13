@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>shader-garden — Zero-Dependency Interactive Generative Art Gallery</title>
+  <link rel="stylesheet" href="styles/gallery.css" />
+</head>
+<body>
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Canvas 2D and WebGPU &middot; Zero dependencies</div>
+      <h1>shader-garden</h1>
+      <p class="lead">
+        Interactive generative art and physics studies. Each piece runs standalone in the browser
+        with live parameter controls, FPS telemetry, and PNG or WebM export.
+      </p>
+    </div>
+    <div class="hero-meta">0 dependencies &middot; No build step &middot; PNG &amp; WebM export</div>
+  </header>
+
+  <main id="galleryGrid" class="grid"></main>
+
+  <footer class="footer">
+    <span>Built with pure HTML5 Canvas 2D &amp; WebGPU &middot; <a href="https://github.com/5UM-4N/shader-garden" target="_blank" rel="noreferrer">Star on GitHub</a></span>
+  </footer>
+
+  <script type="module">
+    import { PIECES } from "./lib/pieces.js";
+
+    const grid = document.getElementById("galleryGrid");
+    for (const p of PIECES) {
+      const card = document.createElement("a");
+      card.className = "card";
+      card.href = p.file;
+      card.style.setProperty("--card-accent", p.accent);
+      card.innerHTML = `
+        <div class="preview"><canvas data-id="${p.id}"></canvas></div>
+        <div class="card-body">
+          <div class="tech">${p.tech}</div>
+          <h2>${p.title}</h2>
+          <p>${p.description}</p>
+          <span class="cta">Launch Piece &rarr;</span>
+        </div>
+      `;
+      grid.appendChild(card);
+    }
+
+    // Accurate live procedural thumbnail previews matching each piece
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const canvases = [...document.querySelectorAll(".preview canvas")];
+
+    // Precompute 3D parametric rose vertices for rose-led preview
+    const rosePts = [];
+    for (let i = 0; i < 16; i++) {
+      const rNorm = i / 15;
+      for (let j = 0; j < 34; j++) {
+        const theta = (j / 34) * Math.PI * 18;
+        const phi = (Math.PI / 2) * Math.exp(-theta / (8 * Math.PI));
+        const x0 = 1 - 0.5 * Math.pow((5 / 4) * Math.pow(1 - ((3.6 * theta) % (2 * Math.PI)) / Math.PI, 2) - 0.25, 2);
+        const u = 1 - Math.pow(1 - rNorm, 1.4);
+        const y0 = 1.95 * Math.pow(u, 2) * Math.pow(1.276 * u - 1, 2) * Math.sin(phi);
+        const r = x0 * (u * Math.sin(phi) + y0 * Math.cos(phi));
+        rosePts.push({
+          x: r * Math.sin(theta),
+          y: x0 * (u * Math.cos(phi) - y0 * Math.sin(phi)) - 0.2,
+          z: r * Math.cos(theta),
+          stem: false,
+          inner: rNorm < 0.45,
+        });
+      }
+    }
+    for (let k = 0; k < 48; k++) {
+      const t = k / 47;
+      rosePts.push({ x: Math.sin(t * 2.5) * 0.08, y: -0.35 - t * 0.9, z: 0, stem: true, inner: false });
+    }
+
+    // Precompute Lorenz attractor trajectory for orbital-attractors preview
+    const lorenzPts = [];
+    {
+      let x = 0.1, y = 0, z = 0;
+      for (let i = 0; i < 1800; i++) {
+        const dx = 10 * (y - x);
+        const dy = x * (28 - z) - y;
+        const dz = x * y - (8 / 3) * z;
+        x += dx * 0.006;
+        y += dy * 0.006;
+        z += dz * 0.006;
+        if (i > 120) lorenzPts.push({ x, y, z: z - 25, vel: Math.hypot(dx, dy, dz) });
+      }
+    }
+
+    function drawPreviews(t) {
+      const sec = t * 0.001;
+      for (const cv of canvases) {
+        const w = cv.clientWidth || 320;
+        const h = cv.clientHeight || 192;
+        if (cv.width !== w || cv.height !== h) {
+          cv.width = w;
+          cv.height = h;
+        }
+        const ctx = cv.getContext("2d");
+        ctx.fillStyle = "#040508";
+        ctx.fillRect(0, 0, w, h);
+        const id = cv.dataset.id;
+        ctx.save();
+        if (id === "rose-led") {
+          const cy = Math.cos(sec * 0.35), sy = Math.sin(sec * 0.35);
+          const scale = Math.min(w, h) * 0.42;
+          ctx.globalCompositeOperation = "lighter";
+          for (let i = 0; i < rosePts.length; i++) {
+            const p = rosePts[i];
+            const x1 = p.x * cy - p.z * sy;
+            const z1 = p.x * sy + p.z * cy;
+            const depth = 3.2 - z1;
+            const sx = w * 0.5 + (x1 * scale) / (depth * 0.35);
+            const syPos = h * 0.46 - (p.y * scale) / (depth * 0.35);
+            ctx.fillStyle = p.stem
+              ? "rgba(55, 195, 120, 0.72)"
+              : p.inner
+              ? "rgba(255, 75, 115, 0.78)"
+              : "rgba(210, 28, 78, 0.58)";
+            ctx.beginPath();
+            ctx.arc(sx, syPos, p.stem ? 1.5 : 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (id === "botanical-point-lines") {
+          ctx.globalCompositeOperation = "lighter";
+          const cx = w * 0.5, cy = h * 0.54;
+          for (let k = 1; k <= 90; k++) {
+            const a = k * 2.39996 + sec * 0.08;
+            const r = Math.sqrt(k) * 8.2;
+            const tx = cx + Math.cos(a) * r;
+            const ty = cy + Math.sin(a) * r * 0.85;
+            const mx = cx + Math.cos(a + 0.25) * r * 0.5 + Math.sin(sec + k * 0.2) * 4;
+            const my = cy + Math.sin(a + 0.25) * r * 0.42;
+            ctx.strokeStyle = "rgba(52, 211, 153, 0.24)";
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy + 28);
+            ctx.quadraticCurveTo(mx, my, tx, ty);
+            ctx.stroke();
+            ctx.fillStyle = k % 3 === 0 ? "rgba(167, 243, 208, 0.9)" : "rgba(52, 211, 153, 0.72)";
+            ctx.beginPath();
+            ctx.arc(tx, ty, 1.35, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (id === "orbital-attractors") {
+          const cy = Math.cos(sec * 0.25), sy = Math.sin(sec * 0.25);
+          const scale = Math.min(w, h) * 0.022;
+          ctx.globalCompositeOperation = "lighter";
+          ctx.lineWidth = 1.1;
+          for (let i = 1; i < lorenzPts.length; i++) {
+            const p0 = lorenzPts[i - 1];
+            const p1 = lorenzPts[i];
+            const x0 = p0.x * cy - p0.y * sy;
+            const x1 = p1.x * cy - p1.y * sy;
+            const hue = (192 + Math.min(1, p1.vel / 85) * 150) % 360;
+            ctx.strokeStyle = `hsla(${hue}, 92%, 62%, 0.48)`;
+            ctx.beginPath();
+            ctx.moveTo(w * 0.5 + x0 * scale, h * 0.52 - p0.z * scale);
+            ctx.lineTo(w * 0.5 + x1 * scale, h * 0.52 - p1.z * scale);
+            ctx.stroke();
+          }
+        } else {
+          for (let gx = 8; gx < w; gx += 12) {
+            for (let gy = 8; gy < h; gy += 12) {
+              const d1 = Math.hypot(gx - w * 0.35, gy - h * 0.5);
+              const d2 = Math.hypot(gx - w * 0.65, gy - h * 0.5);
+              const v = 0.5 + 0.5 * Math.sin(d1 * 0.14 - sec * 3) * Math.cos(d2 * 0.14 - sec * 2.5);
+              ctx.fillStyle = `rgba(167, 139, 250, ${0.15 + v * 0.75})`;
+              ctx.fillRect(gx, gy, 3 + v * 3, 3 + v * 3);
+            }
+          }
+        }
+        ctx.restore();
+      }
+      if (!reduced) requestAnimationFrame(drawPreviews);
+    }
+    requestAnimationFrame(drawPreviews);
+  </script>
+</body>
+</html>
